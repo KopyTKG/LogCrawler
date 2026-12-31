@@ -60,3 +60,50 @@ fmt:
 
 vet:
     go vet {{tags}} ./...
+
+# CI entry point for any provider: run recipes (default: the whole check and build) with the CI
+# environment. Caches live in $CI_CACHE, outside the workspace, so fresh checkouts reuse downloads.
+ci *steps="check-deps ci-setup lint test build build-windows vet":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cache=${CI_CACHE:-$HOME/.cache/logcrawler}
+    export CGO_ENABLED=1
+    export GOFLAGS=-buildvcs=false
+    export GOCACHE="$cache/go-build"
+    export GOPATH="$cache/go"
+    export PATH="$GOPATH/bin:$PATH"
+    "{{just_executable()}}" {{steps}}
+
+# fail with a clear message if a system package for the Linux cgo build is missing
+check-deps:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    command -v gcc >/dev/null || { echo "gcc missing: apt install build-essential"; exit 1; }
+    command -v pkg-config >/dev/null || { echo "pkg-config missing: apt install pkg-config"; exit 1; }
+    pkg-config --exists gtk+-3.0 || { echo "gtk3 headers missing: apt install libgtk-3-dev"; exit 1; }
+    pkg-config --exists webkit2gtk-4.1 || { echo "webkit2gtk headers missing: apt install libwebkit2gtk-4.1-dev"; exit 1; }
+
+# setup with retries (downloads time out now and then); yarn.lock must not change
+ci-setup:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for attempt in 1 2 3; do
+        if "{{just_executable()}}" setup; then
+            git diff --exit-code -- frontend/yarn.lock
+            exit 0
+        fi
+        echo "setup failed (attempt $attempt of 3)"
+        sleep 15
+    done
+    exit 1
+
+# copy the built binaries into dist/ under their release names
+dist:
+    rm -rf dist
+    mkdir dist
+    cp bin/logcrawler dist/logcrawler-linux-x64
+    cp bin/logcrawler.exe dist/logcrawler-windows-x64.exe
+
+# attach dist/ to the GitHub release for a tag (needs GH_TOKEN)
+release tag: dist
+    ci/github-release.sh "{{tag}}" dist/logcrawler-linux-x64 dist/logcrawler-windows-x64.exe

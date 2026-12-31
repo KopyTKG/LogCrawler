@@ -84,8 +84,16 @@ adds `-tags gtk3` for you. **Windows** needs WebView2, which Windows 10 and 11 a
 users install nothing. The Windows build needs no cgo, so `just build-windows` makes
 `bin/logcrawler.exe` from Linux too.
 
-`.jenkins/Jenkinsfile` runs the tests and builds both binaries on a Debian agent; for a tag it
-attaches them to a GitHub release.
+CI logic lives in the justfile, so any provider only needs mise, git and the packages above:
+
+```sh
+mise trust && mise install
+mise exec -- just ci                # check, set up, lint, test, build both binaries, vet
+mise exec -- just release v0.1.0    # for a tag, after `just ci`; needs GH_TOKEN
+```
+
+`CI_CACHE` sets where `just ci` keeps the Go caches (default `~/.cache/logcrawler`).
+`.jenkins/Jenkinsfile` runs these on a Debian agent and archives the release binaries.
 
 ## Development
 

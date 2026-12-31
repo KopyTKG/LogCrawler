@@ -1,6 +1,9 @@
 // Jenkins pipeline for LogCrawler. In the job, set Script Path to .jenkins/Jenkinsfile.
 //
-// - Toolchain, Prepare, Lint, Test and Build run for every branch and pull request.
+// The work is in the justfile (`just ci`, `just release`); this file only maps it to Jenkins stages,
+// artifacts and credentials.
+//
+// - Prepare, Lint, Test and Build run for every branch and pull request.
 // - Publish and Release run only for a tag (v0.1.0 and so on): the Linux and Windows binaries are
 //   archived and attached to a GitHub release.
 //
@@ -22,78 +25,43 @@ pipeline {
         timeout(time: 30, unit: 'MINUTES')
         buildDiscarder(logRotator(numToKeepStr: '30', artifactNumToKeepStr: '5'))
     }
-
-    environment {
-        CGO_ENABLED = '1'
-        GOFLAGS = '-buildvcs=false'
-        // Kept outside the workspace: a tag build gets a fresh workspace, and the Wails module is
-        // large, so downloading it again every build is slow and fails on a flaky connection.
-        GOCACHE = "${HOME}/.cache/logcrawler/go-build"
-        GOPATH = "${HOME}/.cache/logcrawler/go"
-        PATH = "${HOME}/.cache/logcrawler/go/bin:${PATH}"
+    
+    enviroment {
+	GITHUB = credentials('LogCrawler_login')
     }
 
     stages {
-        stage('Toolchain') {
-            steps {
-                // cgo needs a C compiler and the GTK/WebKit headers; fail with a clear message
-                // instead of a cgo error halfway through the build.
-                sh '''
-                    command -v gcc >/dev/null || { echo "gcc missing: apt install build-essential"; exit 1; }
-                    command -v pkg-config >/dev/null || { echo "pkg-config missing: apt install pkg-config"; exit 1; }
-                    pkg-config --exists gtk+-3.0 || { echo "gtk3 headers missing: apt install libgtk-3-dev"; exit 1; }
-                    pkg-config --exists webkit2gtk-4.1 || { echo "webkit2gtk headers missing: apt install libwebkit2gtk-4.1-dev"; exit 1; }
-                '''
-            }
-        }
-
         stage('Prepare') {
             steps {
-                // Trust this checkout's mise.toml, install what it pins, then wails3 and the
-                // frontend dependencies.
-                sh '''
-                    mise trust --quiet "$WORKSPACE/mise.toml"
-                    mise install
-                    # Downloads (Go modules, yarn packages) fail now and then with a TLS timeout.
-                    for attempt in 1 2 3; do
-                        mise exec -- just setup && exit 0
-                        echo "setup failed (attempt $attempt of 3)"; sleep 15
-                    done
-                    exit 1
-                '''
-                // package.json and yarn.lock must agree: installing may not change the lockfile.
-                sh 'git diff --exit-code -- frontend/yarn.lock'
+                // Trust this checkout's mise.toml and install what it pins (just included).
+                sh 'mise trust --quiet "$WORKSPACE/mise.toml" && mise install'
+                sh 'mise exec -- just ci check-deps ci-setup'
             }
         }
 
         stage('Lint') {
             steps {
-                sh 'mise exec -- just lint'
+                sh 'mise exec -- just ci lint'
             }
         }
 
         stage('Test') {
             steps {
-                sh 'mise exec -- just test'
+                sh 'mise exec -- just ci test'
             }
         }
 
         stage('Build') {
             steps {
-                sh 'mise exec -- just build build-windows'
                 // go vet compiles main.go, which embeds frontend/dist, so it runs after the frontend build.
-                sh 'mise exec -- just vet'
+                sh 'mise exec -- just ci build build-windows vet'
             }
         }
 
         stage('Publish') {
             when { buildingTag() }
             steps {
-                sh '''
-                    rm -rf dist && mkdir dist
-                    cp bin/logcrawler dist/logcrawler-linux-x64
-                    cp bin/logcrawler.exe dist/logcrawler-windows-x64.exe
-                '''
+                sh 'mise exec -- just dist'
                 archiveArtifacts artifacts: 'dist/*', fingerprint: true
             }
         }
@@ -101,9 +69,7 @@ pipeline {
         stage('Release') {
             when { buildingTag() }
             steps {
-                withCredentials([string(credentialsId: 'LogCrawler-github-token', variable: 'GH_TOKEN')]) {
-                    sh 'mise exec -- ci/github-release.sh "$TAG_NAME" dist/logcrawler-linux-x64 dist/logcrawler-windows-x64.exe'
-                }
+                sh 'GH_TOKEN="$GITHUB_PSW" mise exec -- just release "$TAG_NAME"'
             }
         }
     }
