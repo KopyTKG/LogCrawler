@@ -27,8 +27,9 @@ pipeline {
     }
     
     environment {
-	GITHUB = credentials('Spot_login')
+	GITHUB = credentials('LogCrawler_login')
     }
+
     stages {
         stage('Prepare') {
             steps {
