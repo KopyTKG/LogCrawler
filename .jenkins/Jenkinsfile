@@ -26,10 +26,9 @@ pipeline {
         buildDiscarder(logRotator(numToKeepStr: '30', artifactNumToKeepStr: '5'))
     }
     
-    enviroment {
-	GITHUB = credentials('LogCrawler_login')
+    environment {
+	GITHUB = credentials('Spot_login')
     }
-
     stages {
         stage('Prepare') {
             steps {
